@@ -143,6 +143,13 @@
   .rec-tags .chip { font-size: 11px; padding: 3px 8px; text-transform: capitalize; }
   .rec-obscure { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: rgba(122,130,146,.2); color: var(--muted); }
   .rec-obscure.gem { background: rgba(255,179,71,.16); color: var(--accent); border: 1px solid rgba(255,179,71,.4); }
+  /* sort control */
+  .rec-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .rec-sort .sort-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; margin-right: 2px; }
+  .rec-sort .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 99px; overflow: hidden; background: var(--panel-2); }
+  .rec-sort .seg button { background: transparent; color: var(--muted); border: none; border-radius: 0; padding: 7px 14px; font-size: 13px; font-weight: 600; }
+  .rec-sort .seg button:hover { color: var(--text); }
+  .rec-sort .seg button.on { background: var(--accent); color: #1a1208; }
   .meter { width: 120px; height: 8px; background: var(--panel-2); border-radius: 99px; overflow: hidden; }
   .meter > div { height: 100%; background: linear-gradient(90deg, var(--good), var(--accent)); }
   .pct { width: 52px; text-align: right; font-weight: 700; font-size: 15px; }
@@ -232,6 +239,7 @@
       <div id="recProfile" class="profile"></div>
       <h2 style="margin:0 0 4px">🎯 Movies we think you'll love</h2>
       <p class="seen-count" id="recSub" style="text-align:left"></p>
+      <div id="recSort" class="rec-sort"></div>
       <div id="recList"></div>
     </div>
     <div class="center">
@@ -951,13 +959,29 @@ function computeRecommendations() {
     return { m, s };
   }).sort((a, b) => b.s - a.s);
 
-  // Take the strongest matches, then show the most niche first (likelier to be unseen).
-  const picks = scored.slice(0, 24).sort((a, b) => (b.m.obscurity - a.m.obscurity) || (b.s - a.s));
-  renderRecommendations(picks, recMode, aff);
+  // Keep the strongest matches; display order is controlled by the sort control.
+  recView.picks = scored.slice(0, 24);
+  recView.recMode = recMode;
+  recView.aff = aff;
+  recView.sort = "random";                 // random by default
+  renderRecommendations();
 }
 
-function renderRecommendations(picks, recMode, aff) {
+// holds the current recommendation set so the sort control can re-order without recomputing
+let recView = { picks: [], recMode: "mixed", aff: null, sort: "random" };
+
+function sortedPicks() {
+  const arr = recView.picks.slice();
+  if (recView.sort === "known")        // most known first → lowest obscurity
+    return arr.sort((a, b) => (a.m.obscurity - b.m.obscurity) || (b.s - a.s));
+  if (recView.sort === "obscure")      // least known first → highest obscurity
+    return arr.sort((a, b) => (b.m.obscurity - a.m.obscurity) || (b.s - a.s));
+  return shuffle(arr);                  // random (reshuffles on each selection)
+}
+
+function renderRecommendations() {
   showSection("recommend");
+  const aff = recView.aff;
   const RECMSG = {
     cinephile: { emoji: "🎞️", title: "Deep cuts for a cinephile",
       desc: "You lean toward ambitious, demanding cinema — so we surfaced lesser-seen gems worth hunting down." },
@@ -966,19 +990,36 @@ function renderRecommendations(picks, recMode, aff) {
     mixed: { emoji: "🎬", title: "A tailored mix",
       desc: "You range across art and entertainment — here's a spread picked for your profile." },
   };
-  const msg = RECMSG[recMode];
+  const msg = RECMSG[recView.recMode];
   $("recProfile").innerHTML = `<div class="p-title"><span class="emoji">${msg.emoji}</span>${msg.title}</div><div class="p-desc">${msg.desc}</div>`;
-
-  const loved = new Set([...topKeys(aff.genres, true, 6), ...topKeys(aff.tone, true, 6), ...topKeys(aff.themes, true, 6)]);
   const selected = recState.genres;
 
-  if (!picks.length) {
+  if (!recView.picks.length) {
     $("recSub").textContent = "";
+    $("recSort").innerHTML = "";
     $("recList").innerHTML = `<p class="center" style="color:var(--muted)">No strong matches in our prototype catalogue for that selection — try fewer genre filters.</p>`;
     return;
   }
-  $("recSub").innerHTML = `${picks.length} picks tailored to everything you rated${selected.size ? ", filtered to your chosen genres" : ""} — <b>most obscure first</b>, so you're likelier to find something new.`;
+  $("recSub").innerHTML = `${recView.picks.length} picks tailored to everything you rated${selected.size ? ", filtered to your chosen genres" : ""}.`;
 
+  const opts = [["random", "🔀 Random"], ["known", "Most known"], ["obscure", "Least known"]];
+  $("recSort").innerHTML = `<span class="sort-label">Sort</span><span class="seg">`
+    + opts.map(([k, label]) => `<button data-sort="${k}"${recView.sort === k ? ' class="on"' : ''}>${label}</button>`).join("")
+    + `</span>`;
+  $("recSort").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    recView.sort = b.dataset.sort;
+    renderRecList();
+  }));
+
+  renderRecList();
+}
+
+function renderRecList() {
+  const aff = recView.aff;
+  const loved = new Set([...topKeys(aff.genres, true, 6), ...topKeys(aff.tone, true, 6), ...topKeys(aff.themes, true, 6)]);
+  $("recSort").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.sort === recView.sort));
+
+  const picks = sortedPicks();
   $("recList").innerHTML = picks.map(({ m }, i) => {
     const why = [...new Set([...m.genres, ...m.tone, ...m.themes].filter((t) => loved.has(t)))].slice(0, 3);
     const whyTxt = why.length ? `Matches your taste for <b>${why.join("</b>, <b>")}</b>.` : `A strong fit for your profile.`;
